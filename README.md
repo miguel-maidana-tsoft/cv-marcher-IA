@@ -17,8 +17,17 @@ de puesto usando la API de OpenAI, y exporta el CV al formato visual de Tsoft.
 
 ```
 .
-├── backend/        FastAPI + OpenAI + ReportLab
-└── frontend/       React + Vite
+├── backend/                      FastAPI + OpenAI + ReportLab
+│   ├── services/
+│   │   ├── openai_service.py     Análisis CV vs. JD (rúbrica + seed)
+│   │   ├── pdf_extractor.py      Extracción de texto de PDFs
+│   │   ├── tsoft_generator.py    Genera el PDF con diseño Tsoft
+│   │   └── storage.py            Persistencia local (PDFs + historial)
+│   ├── generated/                PDFs generados (efímeros, NO se versiona)
+│   ├── tmp/                      Uploads temporales (NO se versiona)
+│   └── history.json              Historial de análisis (NO se versiona)
+└── frontend/                     React + Vite
+    └── TSOFT_Design_System_v1.md Guía de diseño corporativa aplicada
 ```
 
 ---
@@ -66,18 +75,28 @@ npm install
 ```
 
 La URL del backend se toma de `import.meta.env.VITE_API_URL`, con fallback a
-`http://localhost:8000`. En desarrollo se define en `.env.development`.
+`http://localhost:8080`. En desarrollo se define en `.env.development`.
 
 ---
 
 ## Correr en desarrollo (dos terminales)
 
+> **Nota sobre el puerto:** el backend corre en **8080**, no en 8000. En Windows
+> el 8000 suele estar reservado por el sistema (rango excluido), lo que provoca
+> un `WinError 10013`. Si en tu máquina el 8000 está libre, podés usarlo
+> ajustando también `VITE_API_URL` en `frontend/.env.development`.
+
 **Terminal 1 — backend:**
 ```bash
 cd backend
 .venv\Scripts\Activate.ps1        # Windows  (o: source .venv/bin/activate)
-uvicorn main:app --reload --port 8000
+uvicorn main:app --port 8080
 ```
+
+> Se corre **sin `--reload`** a propósito: si el proyecto vive dentro de OneDrive,
+> el watcher detecta cambios constantes en `.venv` y reinicia en loop. Sin
+> `--reload` no se reinicia solo; si editás código Python, frená (Ctrl+C) y volvé
+> a levantarlo.
 
 **Terminal 2 — frontend:**
 ```bash
@@ -90,8 +109,8 @@ npm run dev
 | Servicio | URL |
 |---|---|
 | Frontend | http://localhost:5173 |
-| Backend | http://localhost:8000 |
-| Docs (Swagger) | http://localhost:8000/docs |
+| Backend | http://localhost:8080 |
+| Docs (Swagger) | http://localhost:8080/docs |
 
 ---
 
@@ -100,8 +119,27 @@ npm run dev
 1. Subí el **CV** del candidato (PDF).
 2. Pegá o subí la **descripción del puesto** (PDF o texto).
 3. Hacé clic en **Analizar compatibilidad**.
-4. Mirá el **score** (0–100%) y el análisis (fortalezas / brechas / resumen).
+4. Pasás a la pantalla de **informe**: score (0–100%), veredicto y análisis
+   (fortalezas / brechas / resumen), todo en español.
 5. Si el score es **≥ 80%**, se habilita **Descargar en formato Tsoft** (PDF).
+   Si queda **entre 70 y 79%**, aparece un botón secundario *"Descargar de
+   todos modos"* para casos límite.
+
+El score se calcula **siempre contra la descripción del puesto**: mide cuánto
+cumple el candidato de lo que el puesto exige (no es una nota absoluta del CV).
+
+---
+
+## Comportamiento de la IA (scoring)
+
+- El análisis usa una **rúbrica ponderada explícita** (skills 40% · experiencia
+  30% · dominio 15% · educación 10% · idioma/soft 5%) para que el puntaje sea lo
+  más consistente posible.
+- Se envía un **`seed` fijo** para reproducibilidad *best-effort*.
+- **Limitación conocida:** `gpt-5-nano` obliga `temperature=1` (no se puede
+  bajar), así que persiste algo de variación entre corridas (±1–2 puntos
+  típicos). Para determinismo total habría que cambiar a un modelo que permita
+  `temperature=0` (ej. `gpt-4o-mini`) o promediar N corridas.
 
 ---
 
@@ -111,15 +149,41 @@ npm run dev
 |---|---|---|
 | `POST` | `/api/analyze` | Analiza CV vs. JD. Devuelve score + datos estructurados. |
 | `POST` | `/api/generate-tsoft` | Genera el PDF con diseño Tsoft a partir del `candidate`. |
+| `GET` | `/api/history` | Historial local de análisis (últimos 30 días, más nuevo primero). |
 | `GET` | `/api/health` | Liveness probe. |
 
-Los archivos subidos se guardan en `backend/tmp/` con nombre `uuid4` y se
-borran siempre (éxito y error). El PDF generado se borra automáticamente
-después de enviarse al cliente.
+---
+
+## Persistencia local
+
+Pensada para uso interno en una sola máquina (no hay base de datos ni nube).
+
+| Qué | Dónde | Retención |
+|---|---|---|
+| Uploads (CV + JD) | `backend/tmp/` | Se borran **siempre**, al terminar cada análisis (éxito o error). |
+| PDFs generados | `backend/generated/` | Auto-borrado a los **30 min**. |
+| Historial de análisis | `backend/history.json` | **30 días** (metadata: fecha, candidato, título, score, elegible — **sin** contenido del CV). |
+
+Un **janitor** en segundo plano (arranca con el server) barre cada 5 minutos y
+elimina lo vencido, aunque no haya nuevos requests. Los parámetros de retención
+son constantes en `backend/services/storage.py` (`PDF_TTL_MINUTES`,
+`HISTORY_TTL_DAYS`).
+
+> `backend/generated/`, `backend/history.json` y `backend/.env` están en
+> `.gitignore` — contienen datos sensibles y nunca se versionan.
+
+---
+
+## Diseño
+
+La UI sigue el **TSOFT Design System v1.0** (ver
+`frontend/TSOFT_Design_System_v1.md`): navy `#0D1B3E` predominante, rojo
+`#C8102E` solo como acento, tipografía Calibri, cards limpias y foco en
+accesibilidad (WCAG AA: navegación por teclado, labels, focus visible).
 
 ---
 
 ## Fuera de alcance (no incluido en este MVP)
 
-Autenticación · base de datos · cola de tareas · Docker · historial de
-análisis · procesamiento batch · modo ciego (anonimización — v2).
+Autenticación · base de datos · cola de tareas · Docker · procesamiento batch ·
+storage en la nube · modo ciego (anonimización — v2).

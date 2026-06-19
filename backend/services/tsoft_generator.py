@@ -18,13 +18,13 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.utils import simpleSplit
 from reportlab.pdfgen import canvas
 
-# --- Brand palette ---------------------------------------------------------
-DARK = HexColor("#1A1A2E")      # left column background
-RED = HexColor("#E8272A")       # Tsoft accent
+# --- Brand palette (TSOFT Design System v1.0) ------------------------------
+DARK = HexColor("#0D1B3E")      # Navy Primary — left column background
+RED = HexColor("#C8102E")       # Tsoft Red — accent
 WHITE = HexColor("#FFFFFF")
-LIGHT_GREY = HexColor("#C9CCD6")  # subtitle text on dark column
-NEAR_BLACK = HexColor("#1A1A1A")  # body text on light column
-MID_GREY = HexColor("#555555")
+LIGHT_GREY = HexColor("#AEB6C7")  # subtitle text on navy column
+NEAR_BLACK = HexColor("#2E3A52")  # Body Text — light column
+MID_GREY = HexColor("#7A8599")    # Muted Text
 
 PAGE_W, PAGE_H = A4
 LEFT_W = PAGE_W * 0.35          # left column width (~35%)
@@ -46,6 +46,19 @@ def _draw_backgrounds(c: canvas.Canvas) -> None:
 def _wrap(text: str, font: str, size: float, max_width: float):
     """Split a string into lines that fit within ``max_width``."""
     return simpleSplit(str(text or ""), font, size, max_width)
+
+
+# Values the model sometimes emits when a field is missing. Treated as empty.
+_PLACEHOLDERS = {
+    "", "no especificado", "no especificada", "sin nombre", "n/a", "na",
+    "not specified", "unknown", "desconocido", "-", "—",
+}
+
+
+def _clean(value) -> str:
+    """Return a trimmed string, or '' if it is a known 'missing' placeholder."""
+    text = str(value or "").strip()
+    return "" if text.lower() in _PLACEHOLDERS else text
 
 
 def _play_triangle(c, x, y, size, color):
@@ -106,11 +119,14 @@ def _draw_left_header(col: _Column, candidate: dict) -> None:
     col.c.drawString(col.x + 20, col.y - 16, "TSOFT")
     col.y -= 44
 
-    # Candidate name (large, bold, white)
-    col.text_block(candidate.get("name", "—"), "Helvetica-Bold", 18, WHITE,
-                   leading=22, gap_after=2)
+    # Candidate name (large, bold, white). Skipped entirely when missing so the
+    # PDF never shows a "No especificado" placeholder.
+    name = _clean(candidate.get("name"))
+    if name:
+        col.text_block(name, "Helvetica-Bold", 18, WHITE,
+                       leading=22, gap_after=2)
     # Title (light grey)
-    title = candidate.get("title")
+    title = _clean(candidate.get("title"))
     if title:
         col.text_block(title, "Helvetica", 11, LIGHT_GREY, leading=14,
                        gap_after=10)

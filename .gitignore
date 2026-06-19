@@ -6,6 +6,9 @@ backend/.env
 # Keep the tmp/ folder but ignore its runtime contents.
 backend/tmp/*
 !backend/tmp/.gitkeep
+# Generated PDFs + local analysis history (candidate data — never commit).
+backend/generated/
+backend/history.json
 
 # --- Node / frontend ---
 node_modules/

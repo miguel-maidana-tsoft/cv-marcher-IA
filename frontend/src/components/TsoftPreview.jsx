@@ -1,8 +1,11 @@
 // Optional lightweight preview of the structured candidate data, mirroring
 // the Tsoft layout (dark identity column + light body). Shown above the
 // download button when a candidate is eligible.
+import { cleanName } from '../api'
+
 export default function TsoftPreview({ candidate }) {
   if (!candidate) return null
+  const name = cleanName(candidate.name)
   const skills = candidate.technical_skills || {}
   const groups = [
     ['languages', 'Lenguajes'],
@@ -26,11 +29,11 @@ export default function TsoftPreview({ candidate }) {
           fontSize: 11,
         }}
       >
-        <div style={{ background: '#1a1a2e', color: '#fff', padding: 12 }}>
+        <div style={{ background: '#0D1B3E', color: '#fff', padding: 12 }}>
           <div style={{ color: 'var(--red)', fontWeight: 700 }}>▶ TSOFT</div>
-          <div style={{ fontWeight: 700, marginTop: 8 }}>
-            {candidate.name || '—'}
-          </div>
+          {name && (
+            <div style={{ fontWeight: 700, marginTop: 8 }}>{name}</div>
+          )}
           <div style={{ color: '#c9ccd6' }}>{candidate.title || ''}</div>
           {groups.map(([k, label]) =>
             (skills[k] || []).length ? (

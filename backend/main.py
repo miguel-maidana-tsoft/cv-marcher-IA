@@ -6,17 +6,18 @@ Endpoints:
   POST /api/generate-tsoft  — render the candidate as a Tsoft-branded PDF.
   GET  /api/health          — liveness probe.
 """
+import asyncio
 import os
+from contextlib import asynccontextmanager
 from uuid import uuid4
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
-from starlette.background import BackgroundTask
 
 from config import settings
-from services import openai_service, pdf_extractor, tsoft_generator
+from services import openai_service, pdf_extractor, storage, tsoft_generator
 
 # Fail fast on missing critical configuration (OPENAI_API_KEY / OPENAI_MODEL).
 settings.validate()
@@ -24,7 +25,28 @@ settings.validate()
 TMP_DIR = os.path.join(os.path.dirname(__file__), "tmp")
 os.makedirs(TMP_DIR, exist_ok=True)
 
-app = FastAPI(title="DocAI — CV Matcher", version="1.0.0")
+# How often the background janitor sweeps expired files (seconds).
+JANITOR_INTERVAL = 300
+
+
+async def _janitor() -> None:
+    """Periodically delete expired generated PDFs and old history entries."""
+    while True:
+        storage.cleanup_generated()
+        storage.cleanup_history()
+        await asyncio.sleep(JANITOR_INTERVAL)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    task = asyncio.create_task(_janitor())
+    try:
+        yield
+    finally:
+        task.cancel()
+
+
+app = FastAPI(title="DocAI — CV Matcher", version="1.0.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -133,12 +155,21 @@ async def analyze(
             )
 
         score = int(result.get("score", 0))
+        eligible = score >= settings.MATCH_THRESHOLD
+        candidate = result.get("candidate", {})
+
+        # Record metadata only (no CV contents) for the local history.
+        try:
+            storage.add_history(score=score, eligible=eligible, candidate=candidate)
+        except Exception:  # noqa: BLE001 - history must never break the response
+            pass
+
         return JSONResponse(
             {
                 "status": "ok",
                 "score": score,
-                "eligible": score >= settings.MATCH_THRESHOLD,
-                "candidate": result.get("candidate", {}),
+                "eligible": eligible,
+                "candidate": candidate,
                 "match_analysis": result.get("match_analysis", {}),
             }
         )
@@ -165,13 +196,8 @@ class CandidatePayload(BaseModel):
 async def generate_tsoft(candidate: CandidatePayload):
     candidate_data = candidate.model_dump()
 
-    raw_name = (candidate_data.get("name") or "candidate").strip()
-    # Sanitize for use in a download filename.
-    safe_name = "".join(
-        ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in raw_name
-    ) or "candidate"
-
-    pdf_path = os.path.join(TMP_DIR, f"{uuid4().hex}_tsoft.pdf")
+    # Persist into backend/generated/ (auto-removed after 30 min by the janitor).
+    pdf_path, download_name = storage.new_pdf_path(candidate_data.get("name"))
     try:
         tsoft_generator.generate(candidate_data, pdf_path)
     except Exception as exc:  # noqa: BLE001
@@ -180,9 +206,17 @@ async def generate_tsoft(candidate: CandidatePayload):
             status_code=500, detail=f"Error al generar el PDF Tsoft: {exc}"
         )
 
+    # Opportunistic sweep so expired files go even between janitor ticks.
+    storage.cleanup_generated()
+
     return FileResponse(
         path=pdf_path,
         media_type="application/pdf",
-        filename=f"{safe_name}_tsoft.pdf",
-        background=BackgroundTask(_safe_remove, pdf_path),
+        filename=download_name,
     )
+
+
+@app.get("/api/history")
+async def history():
+    """Consultable local history of analyses (last 30 days, newest first)."""
+    return {"items": storage.get_history()}

@@ -24,22 +24,39 @@ SYSTEM_PROMPT = """You are a professional CV-to-Job-Description matching API for
 
 Rules (follow in order):
 1. Read the CV text and the Job Description text provided by the user.
-2. Evaluate how well the candidate matches the job requirements.
-3. Assign a match score from 0 to 100 (integer only).
-4. Extract all structured candidate data from the CV.
-5. Return a single JSON object with exactly these keys: "score", "candidate", "match_analysis".
+2. Score each scoring dimension below independently, then compute the final score.
+3. Extract all structured candidate data from the CV.
+4. Return a single JSON object with exactly these keys: "score", "candidate", "match_analysis".
 
-Score criteria:
-- 90-100: Excellent match, candidate exceeds requirements.
-- 80-89: Good match, candidate meets most requirements.
-- 60-79: Partial match, notable gaps exist.
-- 0-59: Poor match, significant gaps.
+Scoring method (apply deterministically, do not improvise):
+Rate each dimension from 0 to 100 based ONLY on evidence in the CV against the
+Job Description, then take the weighted average and round to the nearest integer.
+
+- Required technical skills & tools (weight 0.40): coverage of the must-have
+  technologies, languages and frameworks the JD asks for.
+- Experience relevance & seniority (weight 0.30): years, roles and
+  responsibilities aligned with what the JD requires.
+- Domain, responsibilities & ways of working (weight 0.15): industry,
+  methodologies and scope of past work vs. the JD.
+- Education, certifications & nice-to-haves (weight 0.10).
+- Language & soft requirements (weight 0.05).
+
+final_score = round(0.40*A + 0.30*B + 0.15*C + 0.10*D + 0.05*E)
+Treat a requirement as unmet (do not assume) when the CV gives no clear evidence.
+Be consistent: the same CV and JD must always yield the same score.
+
+Resulting bands (for reference only): 90-100 excellent, 80-89 good,
+60-79 partial, 0-59 poor.
 
 "candidate" must contain: name, title, profile_summary, technical_skills (with sub-keys: languages, frameworks, tools, databases, cloud, other), experience (list of objects with: company, role, period, highlights), education (list of objects with: institution, degree, year).
 
 "match_analysis" must contain: strengths (list of strings), gaps (list of strings), summary (string of 2-4 sentences).
 
-Use the same language as the CV for all candidate fields. Use English for match_analysis fields.
+If any field cannot be found in the CV, use an empty string "" for text fields
+and an empty list [] for list fields. Never invent values and never output
+placeholder text such as "No especificado", "N/A", "Unknown" or "—".
+
+Write ALL fields in Spanish (both candidate data and match_analysis), regardless of the CV or JD language.
 After the final JSON object, output nothing further."""
 
 
@@ -67,6 +84,10 @@ def analyze_match(cv_text: str, jd_text: str) -> dict:
     response = _get_client().chat.completions.create(
         model=settings.OPENAI_MODEL,
         response_format={"type": "json_object"},
+        # Fixed seed for best-effort reproducibility (this model does not allow
+        # lowering temperature, so the seed + the scoring rubric are our main
+        # levers against run-to-run variance).
+        seed=7,
         messages=[
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": build_user_prompt(cv_text, jd_text)},
